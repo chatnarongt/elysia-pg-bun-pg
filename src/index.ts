@@ -5,6 +5,7 @@ import { Elysia } from 'elysia'
 import { bench } from './bench.ts'
 import { ParseError } from './parse.ts'
 import { probe } from './probe.ts'
+import { wsBench } from './ws.ts'
 
 /** CPU limit visible to this container: cgroup v2 `cpu.max`, forked by WEB_CONCURRENCY. */
 function cpuLimit() {
@@ -38,7 +39,23 @@ if (cluster.isPrimary && workers > 1) {
     })
     .use(probe)
     .use(bench)
-    .listen({
+    .use(wsBench)
+
+  // ponytail: Elysia 1.4.32 AOT compose reads `app.router.static.http` while
+  // .ws() registers into `app.router.static[path]` directly — WS routes vanish
+  // from the compiled handler (upgrade never completes). Serve compose a proxy
+  // that hides the `http` self-reference from its own Object.entries loop.
+  // Drop when elysia fixes the static-router shape.
+  const staticRouter = app.router.static as Record<string, unknown>
+  const staticProxy = new Proxy(staticRouter, {
+    get(target, prop) {
+      if (prop === 'http') return target
+      return target[prop as string]
+    },
+  })
+  ;(app.router as unknown as { static: unknown }).static = staticProxy
+
+  app.listen({
       port: Number(process.env.PORT ?? 3000),
       hostname: '0.0.0.0',
       reusePort: true,
